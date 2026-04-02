@@ -1,65 +1,98 @@
-import Image from "next/image";
+'use client';
+
+import React, { useState } from 'react';
+import FileUpload from '@/components/FileUpload';
+import EvaluationView, { EvaluatedImage, EvaluationResult } from '@/components/EvaluationView';
 
 export default function Home() {
+  const [images, setImages] = useState<EvaluatedImage[]>([]);
+  const [result, setResult] = useState<EvaluationResult | null>(null);
+  const [isLoading, setIsLoading] = useState(false);
+  const [loadingLayer, setLoadingLayer] = useState(0);
+
+  const startEvaluation = async (uploadedImages: { dataUrl: string; base64: string; mimeType: string }[]) => {
+    // Save locally
+    const initialImages = uploadedImages.map(img => ({ ...img }));
+    setImages(initialImages);
+    setIsLoading(true);
+    setLoadingLayer(1);
+
+    try {
+      const response = await fetch('/api/evaluate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ images: uploadedImages.map(img => ({ base64: img.base64, mimeType: img.mimeType })) })
+      });
+
+      if (!response.body) throw new Error('No readable stream');
+
+      // We will read the stream to update loading layers progressively
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let done = false;
+      let buffer = '';
+
+      while (!done) {
+        const { value, done: doneReading } = await reader.read();
+        done = doneReading;
+        if (value) {
+          buffer += decoder.decode(value, { stream: true });
+          
+          // Parse lines (SSE or simple newline delimited JSON chunks)
+          const lines = buffer.split('\n');
+          buffer = lines.pop() || ''; // Keep the last incomplete fragment in buffer
+
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            try {
+              const data = JSON.parse(line);
+              if (data.layer) setLoadingLayer(data.layer);
+              
+              if (data.markings && Array.isArray(data.markings)) {
+                setImages(prev => {
+                  const newImages = prev.map(img => ({ ...img, markings: [] as any[] }));
+                  data.markings.forEach((mark: any) => {
+                    const idx = mark.pageIndex || 0;
+                    if (newImages[idx]) {
+                      newImages[idx].markings.push(mark);
+                    }
+                  });
+                  return newImages;
+                });
+              }
+
+              if (data.finalResult) {
+                setResult(data.finalResult);
+              }
+            } catch (err) {
+              console.error('JSON parse error on stream chunk', line);
+            }
+          }
+        }
+      }
+    } catch (error) {
+      console.error('Evaluation failed:', error);
+      alert('Failed to evaluate. Please check the server logs.');
+    } finally {
+      setIsLoading(false);
+      setLoadingLayer(0);
+    }
+  };
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
+    <>
+      <div className="glass-panel" style={{ marginBottom: '2rem' }}>
+        <FileUpload onFilesProcessed={startEvaluation} isLoading={isLoading} />
+      </div>
+
+      {(images.length > 0 || isLoading) && (
+        <EvaluationView 
+          images={images} 
+          result={result} 
+          isLoading={isLoading} 
+          loadingLayer={loadingLayer} 
         />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the page.tsx file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={16}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
-    </div>
+      )}
+    </>
   );
 }
